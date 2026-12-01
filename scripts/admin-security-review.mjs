@@ -23,7 +23,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { execSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
@@ -50,7 +50,6 @@ const CATEGORY_DEPENDENCY = 'Dependency Vulnerability';
 const CATEGORY_ACCESS = 'Access Control';
 const CATEGORY_CODE = 'Code Vulnerability';
 const CATEGORY_CICD = 'CI/CD Pipeline';
-const CATEGORY_CONFIG = 'Configuration';
 
 const findings = [];
 let findingId = 1;
@@ -101,7 +100,7 @@ function scanTokens() {
     let content;
     try {
       content = readFileSync(file, 'utf-8');
-    } catch (err) {
+    } catch {
       continue; // Skip unreadable files
     }
 
@@ -228,7 +227,7 @@ function scanDependencies() {
         );
       }
     }
-  } catch (err) {
+  } catch {
     // npm audit exits non-zero when vulnerabilities found
     addFinding(
       INFO,
@@ -489,7 +488,7 @@ function getAllFiles(dir, excludePatterns = []) {
     let entries;
     try {
       entries = readdirSync(currentPath);
-    } catch (err) {
+    } catch {
       return;
     }
 
@@ -504,7 +503,7 @@ function getAllFiles(dir, excludePatterns = []) {
         } else {
           results.push(fullPath);
         }
-      } catch (err) {
+      } catch {
         // Skip inaccessible files
       }
     }
