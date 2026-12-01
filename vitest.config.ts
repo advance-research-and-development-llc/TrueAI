@@ -1,14 +1,103 @@
-import { defineConfig } from 'vitest/config'
-import react from '@vitejs/plugin-react-swc'
+import { defineConfig, type PluginOption } from 'vitest/config'
 import { resolve } from 'path'
+import { cpus } from 'node:os'
+import { createRequire } from 'node:module'
+
+const require = createRequire(import.meta.url)
+
+function loadReactPluginsSync(): PluginOption[] {
+  try {
+    // Only load @vitejs/plugin-react-swc when @swc/core's native binary is
+    // available (e.g. Linux/macOS CI). On platforms without a prebuilt SWC
+    // binary (such as Android Termux ARM64), Vite 8's built-in native Rust
+    // Oxc transformer handles JSX/TSX natively at full native speed.
+    require('@swc/core/binding')
+    const react = require('@vitejs/plugin-react-swc') as { default?: () => PluginOption } | (() => PluginOption)
+    const factory = typeof react === 'function' ? react : react.default
+    return factory ? [factory()] : []
+  } catch {
+    return []
+  }
+}
+
+// Wave 45/49: cap vitest workers. Default `os.cpus().length` would be
+// 64 on the new ubuntu-64-core CI runner, which is FINE there (256 GB
+// RAM, dedicated). On a local dev machine, 64 workers would thrash.
+//
+// Strategy:
+//   - CI (GITHUB_ACTIONS=true): use up to 32 workers (jsdom + react
+//     amortization plateaus around there even on 64-core; 32 leaves
+//     headroom for OS + I/O without leaving cores idle).
+//   - Android / Termux: cap at 3 workers so local `llama-server` and
+//     mobile swap stay responsive.
+//   - Desktop local: cap at min(cpus, 16) to keep dev machines responsive.
+//   - Override via VITEST_MAX_WORKERS env var.
+const ON_CI = !!process.env.CI || !!process.env.GITHUB_ACTIONS
+const LOCAL_CAP = process.platform === 'android' ? 3 : 16
+const CI_CAP = 32
+const MAX_WORKERS = Math.min(
+  parseInt(process.env.VITEST_MAX_WORKERS || '0', 10) || cpus().length,
+  ON_CI ? CI_CAP : LOCAL_CAP,
+)
+
+const rootDir = import.meta.dirname
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: loadReactPluginsSync(),
+  oxc: {
+    jsx: {
+      runtime: 'automatic',
+    },
+  },
   test: {
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     css: true,
+    pool: 'threads',
+    // Vitest 4: `poolOptions` removed; max/min worker counts are now
+    // top-level options. Cap kept at min(cpus, 16) — see MAX_WORKERS
+    // comment above.
+    maxWorkers: MAX_WORKERS,
+    minWorkers: 1,
+    // Deterministic order. Don't shuffle — gate 5 (determinism-guard) is
+    // the determinism enforcer; vitest itself runs files in glob order
+    // for reproducible bisect.
+    sequence: { shuffle: false, concurrent: false },
+    // Exclude workspace packages — they have their own vitest configs
+    // (e.g., packages/teamd uses a node environment).
+    //
+    // Also exclude harness-incompatible test files that vitest would
+    // otherwise pick up via the default `**/*.test.{ts,mjs,…}` glob and
+    // abort on load — breaking `npm run test:coverage:check` exit code
+    // and preventing `coverage/` artifacts from being written:
+    //   - `e2e/**` — Playwright specs (`@playwright/test`) must be run
+    //     by `npx playwright test`, not vitest.
+    //   - `bin/dispatch-agent.test.mjs` — uses `node:test`, not vitest.
+    //   - `scripts/agents-md-loader.test.mjs` and
+    //     `scripts/check-flag-coverage.test.mjs` — standalone node
+    //     scripts that call `process.exit(0)` at top level, which
+    //     vitest now intercepts as a failed test file. They run via
+    //     their own `node` invocation in CI.
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      'packages/**',
+      'e2e/**',
+      'bin/dispatch-agent.test.mjs',
+      'scripts/agents-md-loader.test.mjs',
+      'scripts/check-flag-coverage.test.mjs',
+      'scripts/path-trace-report.test.mjs',
+      'scripts/check-archive-freshness.test.mjs',
+      'scripts/check-archive-freshness.regression.test.mjs',
+      'scripts/copilot-agent-workflow.test.mjs',
+      'scripts/{agent-tools,session-end,preflight-brief}.test.mjs',
+      'scripts/{local-ci,mirror-ci}.test.mjs',
+      // `scripts/lint-dispatch-prompts.test.mjs` — uses `node:test`, not
+      // vitest; vitest's collector reports "No test suite found" and fails
+      // the file. Run via `npm run lint:dispatch-prompts:test` in CI.
+      'scripts/lint-dispatch-prompts.test.mjs',
+    ],
     // Per-test timeout. The default of 5s is tight for jsdom + v8 coverage
     // instrumentation under worker contention; several heavy component
     // tests (HarnessCreator, PromptTemplates, Calendar/DayPicker) flake
@@ -18,7 +107,7 @@ export default defineConfig({
     hookTimeout: 15000,
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'json', 'html', 'lcov'],
+      reporter: ['text', 'json', 'json-summary', 'html', 'lcov'],
       all: true,
       include: ['src/**/*.{ts,tsx}'],
       exclude: [
@@ -180,13 +269,13 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
+      '@': resolve(rootDir, 'src'),
       // Mirror the Vite alias so tests that import components which use
       // `useKV` from `@github/spark/hooks` resolve to the local IndexedDB-
       // backed shim instead of the published Spark dist bundle (which reads
       // `import.meta.env.DEV` in a way that throws under Vitest).
-      '@github/spark/hooks': resolve(__dirname, 'src/lib/llm-runtime/spark-hooks-shim.ts'),
-      '@github/spark/spark': resolve(__dirname, 'src/lib/llm-runtime/install.ts'),
+      '@github/spark/hooks': resolve(rootDir, 'src/lib/llm-runtime/spark-hooks-shim.ts'),
+      '@github/spark/spark': resolve(rootDir, 'src/lib/llm-runtime/install.ts'),
     }
   },
 })
