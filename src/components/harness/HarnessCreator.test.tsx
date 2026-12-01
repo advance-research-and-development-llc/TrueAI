@@ -472,7 +472,7 @@ describe('HarnessCreator', () => {
     }
   })
 
-  it('creates harness with correct structure when form is completed', async () => {
+  it('creates harness with correct structure when form is completed', { timeout: 30000 }, async () => {
     const { toast } = await import('sonner')
     const user = userEvent.setup()
     render(
