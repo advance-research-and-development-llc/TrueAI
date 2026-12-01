@@ -26,7 +26,7 @@
 // Pure Node stdlib — no third-party deps.
 
 import { readFileSync } from 'node:fs'
-import { resolve, dirname } from 'node:path'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -80,6 +80,7 @@ export function parseTrace(text, sourceLabel = '<input>') {
     } catch (err) {
       throw new Error(
         `${sourceLabel}: line ${i + 1}: not valid JSON: ${err.message}`,
+        { cause: err },
       )
     }
     if (typeof parsed !== 'object' || parsed === null) {

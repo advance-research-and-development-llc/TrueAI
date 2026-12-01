@@ -33,6 +33,12 @@ export interface BuildAgentToolsOptions {
   executor?: AgentToolExecutor
   /** Restrict the exposed tool set; defaults to all tools. */
   tools?: AgentTool[]
+  /**
+   * Optional additional AI-SDK tools (e.g. from `ToolRegistry` or
+   * user-configured MCP servers) merged alongside the built-in tools.
+   * Built-in names take precedence unless explicitly omitted via `tools`.
+   */
+  extraTools?: Record<string, ReturnType<typeof tool>>
 }
 
 const ALL_TOOLS: AgentTool[] = [
@@ -54,19 +60,19 @@ const ALL_TOOLS: AgentTool[] = [
 
 const TOOL_DESCRIPTIONS: Record<AgentTool, string> = {
   calculator: 'Evaluate a basic arithmetic expression. Input: an expression like "(2+3)*4".',
-  datetime: 'Get the current date/time, or compute a relative date. Input: a natural-language query.',
-  memory: 'Read or write the agent\'s short-term memory store. Input: a key=value or just a key.',
+  datetime: 'Get current date/time info. Input: one of "current", "date", "time", "iso", "timestamp", "year", "month", "day", "weekday".',
+  memory: 'Store or recall short-term memory. Input: "store: <data>" to save, or "recall" to retrieve recent entries.',
   web_search: 'Web search. Local-first runtime: this fails closed unless a search backend is wired.',
-  code_interpreter: 'Run a small JavaScript snippet in a sandbox. Input: the snippet.',
-  file_reader: 'Read a file from the device (size-capped). Input: the file path.',
-  json_parser: 'Parse / re-serialise a JSON document. Input: the JSON text.',
-  api_caller: 'GET an HTTP URL (15s timeout, 16KB cap). Input: the URL.',
-  data_analyzer: 'Compute summary stats over an array of numbers. Input: comma-separated numbers.',
+  code_interpreter: 'Disabled in local-first runtime for security reasons; use calculator for arithmetic.',
+  file_reader: 'Read a relative file from the app sandbox (16KB cap). Input: the relative file path.',
+  json_parser: 'Parse and inspect a JSON document. Input: valid JSON text.',
+  api_caller: 'Make an HTTPS request (15s timeout, 16KB cap). Input: "<https-url>", "GET <url>", or "POST <url> | <json-body>".',
+  data_analyzer: 'Compute summary stats over JSON data. Input: a JSON array of numbers like "[10, 20, 30]" or a JSON object.',
   image_generator: 'Image generation. Local-first runtime: this fails closed unless wired.',
   sentiment_analyzer: 'Score the sentiment of a text. Input: the text.',
   summarizer: 'Produce a short summary of a longer text. Input: the text.',
   translator: 'Translate text. Local-first runtime: this fails closed unless wired.',
-  validator: 'Validate that input matches a known shape (email, url, json). Input: type:value.',
+  validator: 'Check whether a raw string matches email, url, number, or json format. Input: the raw value to validate (e.g. "user@example.com").',
 }
 
 /**
@@ -80,6 +86,11 @@ export function buildAgentTools(opts: BuildAgentToolsOptions = {}) {
   const allowed = opts.tools ?? ALL_TOOLS
 
   const out: Record<string, ReturnType<typeof tool>> = {}
+  if (opts.extraTools) {
+    for (const [name, tDef] of Object.entries(opts.extraTools)) {
+      out[name] = tDef
+    }
+  }
   for (const t of allowed) {
     // Each tool is a single-string-arg call that delegates to the
     // existing AgentToolExecutor; the SDK's `tool()` helper preserves

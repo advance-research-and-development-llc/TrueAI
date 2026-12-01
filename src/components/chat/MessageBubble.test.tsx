@@ -126,7 +126,32 @@ describe('MessageBubble', () => {
   it('forwards content with whitespace preserved', () => {
     const multiline = 'line one\nline two\n  indented'
     render(<MessageBubble message={makeMessage({ content: multiline })} />)
-    // The <p> has whitespace-pre-wrap so the textContent includes the newlines
+    // The container has whitespace-pre-wrap so the textContent includes the newlines
     expect(screen.getByText(/line one/).textContent).toContain('line two')
+  })
+
+  it('renders fenced code blocks and inline markdown for assistant messages', () => {
+    const md = 'Use **bold** and `inline()`:\n```ts\nconst x = 1\n```'
+    const { container } = render(
+      <MessageBubble message={makeMessage({ role: 'assistant', content: md })} />
+    )
+    expect(container.querySelector('strong')?.textContent).toBe('bold')
+    expect(container.querySelector('pre code')?.textContent).toBe('const x = 1')
+    expect(screen.getByText('ts')).toBeInTheDocument()
+  })
+
+  it('respects markdownEnabled=false, showTimestamp=false, and showAvatar=false', () => {
+    const { container } = render(
+      <MessageBubble
+        message={makeMessage({ role: 'assistant', content: '**raw**' })}
+        markdownEnabled={false}
+        showTimestamp={false}
+        showAvatar={false}
+      />
+    )
+    expect(screen.getByText('**raw**')).toBeInTheDocument()
+    expect(container.querySelector('strong')).toBeNull()
+    expect(screen.queryByText(/\d{1,2}:\d{2}/)).not.toBeInTheDocument()
+    expect(container.querySelector('.bg-primary')).toBeNull()
   })
 })

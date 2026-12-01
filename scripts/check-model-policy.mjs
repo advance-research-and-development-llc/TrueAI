@@ -77,7 +77,7 @@ function parseYaml(text) {
 
     while (stack.length > 1 && stack.at(-1).indent >= indent) stack.pop();
 
-    const m = content.match(/^([A-Za-z0-9_.\-]+):(?:\s+(.*))?$/);
+    const m = content.match(/^([A-Za-z0-9_.-]+):(?:\s+(.*))?$/);
     if (!m) {
       // Skip unrecognised lines silently — only the structured
       // shape matters for this minimal parser.

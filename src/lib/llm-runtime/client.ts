@@ -9,9 +9,24 @@
 import {
   ensureLLMRuntimeConfigLoaded,
   getLLMRuntimeConfig,
+  type LLMProvider,
   type LLMRuntimeConfig,
 } from './config'
 import { joinUrl } from './url'
+
+/**
+ * Providers that do not speak the OpenAI `/chat/completions` HTTP shape
+ * directly (hosted SDKs and truly on-device WASM/native llama.cpp runtimes).
+ * Requests targeting these providers delegate through the Vercel AI SDK
+ * provider factory so legacy `spark.llm(...)` callers (workflows, builders,
+ * benchmarks) work identically across every configured provider.
+ */
+const AI_SDK_DELEGATED_PROVIDERS: ReadonlySet<LLMProvider> = new Set<LLMProvider>([
+  'anthropic',
+  'google',
+  'local-wasm',
+  'local-native',
+])
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -102,6 +117,61 @@ export async function llm(
 
   const trimmedModelName = modelName?.trim() ?? ''
   const model = trimmedModelName.length > 0 ? trimmedModelName : config.defaultModel
+  const timeoutMs = options.timeoutMs ?? config.requestTimeoutMs
+
+  // Delegate non-OpenAI-HTTP providers (Anthropic, Google, local-wasm,
+  // local-native) to the Vercel AI SDK provider factory so every legacy
+  // `spark.llm` caller works regardless of which runtime is selected.
+  if (AI_SDK_DELEGATED_PROVIDERS.has(config.provider)) {
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    if (options.signal) {
+      if (options.signal.aborted) controller.abort()
+      else options.signal.addEventListener('abort', () => controller.abort(), { once: true })
+    }
+    try {
+      const { generateText, getLanguageModel } = await import('./ai-sdk')
+      const languageModel = await getLanguageModel(model)
+      const topK = options.topK ?? config.topK
+      const wantJson = Boolean(jsonMode || options.jsonMode)
+      const systemPrompt = wantJson
+        ? [options.system, 'Respond with valid JSON only.'].filter(Boolean).join('\n\n')
+        : options.system && options.system.length > 0
+          ? options.system
+          : undefined
+      const result = await generateText({
+        model: languageModel,
+        prompt,
+        system: systemPrompt,
+        temperature: options.temperature ?? config.temperature,
+        topP: options.topP ?? config.topP,
+        topK: typeof topK === 'number' && topK > 0 ? topK : undefined,
+        maxOutputTokens: options.maxTokens ?? config.maxTokens,
+        abortSignal: controller.signal,
+      })
+      return result.text
+    } catch (err) {
+      if (err instanceof LLMRuntimeError) throw err
+      if (timedOut) {
+        throw new LLMRuntimeError(
+          `LLM request timed out after ${timeoutMs}ms (${config.provider})`,
+        )
+      }
+      if (options.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw new LLMRuntimeError(`LLM request aborted (${config.provider})`)
+      }
+      throw new LLMRuntimeError(
+        `LLM request failed (${config.provider}): ${err instanceof Error ? err.message : String(err)}`,
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   const messages: ChatMessage[] = []
   if (options.system && options.system.length > 0) {
     messages.push({ role: 'system', content: options.system })
@@ -135,7 +205,6 @@ export async function llm(
   }
 
   const url = joinUrl(config.baseUrl, 'chat/completions')
-  const timeoutMs = options.timeoutMs ?? config.requestTimeoutMs
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)

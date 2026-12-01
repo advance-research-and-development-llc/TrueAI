@@ -34,5 +34,6 @@ packages
 pids
 .file-manifest
 .devcontainer/
+.local-stack/
 
 .spark-workbench-id

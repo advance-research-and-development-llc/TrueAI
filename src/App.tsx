@@ -24,8 +24,13 @@ import { useStreamingChat } from '@/hooks/use-streaming-chat'
 import {
   getRuntimeProviderOptions,
 } from '@/lib/llm-runtime/ai-sdk'
-import { getLLMRuntimeConfig } from '@/lib/llm-runtime/config'
-import type { ModelMessage } from '@/lib/llm-runtime/ai-sdk'
+import {
+  getLLMRuntimeConfig,
+  subscribeToLLMRuntimeConfig,
+  type LLMRuntimeConfig,
+} from '@/lib/llm-runtime/config'
+import { executeTrueAIAgentRun } from '@/lib/agent/agent-runner'
+import { buildScopedHistory, resolveRegenerateTarget } from '@/lib/chat/chat-helpers'
 import { ConversationFilters, type ConversationSortOption, type ConversationFilterOption } from '@/components/chat/ConversationFilters'
 import { ChatSearch } from '@/components/chat/ChatSearch'
 import { ChatExportDialog } from '@/components/chat/ChatExportDialog'
@@ -275,8 +280,8 @@ function App() {
     toastSuccess: true,
     toastInfo: true,
     analyticsEnabled: true,
-    crashReportsEnabled: true,
-    telemetryEnabled: true,
+    crashReportsEnabled: false,
+    telemetryEnabled: false,
     localStorageEnabled: true,
     encryptData: false,
     clearDataOnExit: false,
@@ -317,18 +322,64 @@ function App() {
   const [conversationSortBy, setConversationSortBy] = useState<ConversationSortOption>('recent')
   const [conversationFilterBy, setConversationFilterBy] = useState<ConversationFilterOption>('all')
 
-  const [newAgentForm, setNewAgentForm] = useState({
+  const [runtimeConfig, setRuntimeConfig] = useState<LLMRuntimeConfig>(() =>
+    getLLMRuntimeConfig(),
+  )
+
+  useEffect(() => {
+    let previousDefault = getLLMRuntimeConfig().defaultModel
+    return subscribeToLLMRuntimeConfig((nextCfg) => {
+      setRuntimeConfig(nextCfg)
+      const nextDefault = nextCfg.defaultModel?.trim()
+      if (nextDefault && nextDefault !== previousDefault) {
+        const prevDefault = previousDefault
+        previousDefault = nextDefault
+        setNewConversationForm((prev) =>
+          !prev.model || prev.model === prevDefault ? { ...prev, model: nextDefault } : prev,
+        )
+        setNewAgentForm((prev) =>
+          !prev.model || prev.model === prevDefault ? { ...prev, model: nextDefault } : prev,
+        )
+      }
+    })
+  }, [])
+
+  const availableModels = useMemo(() => {
+    const base = models || []
+    const defaultId = runtimeConfig.defaultModel?.trim()
+    if (!defaultId || base.some(m => m.id === defaultId)) {
+      return base
+    }
+    const runtimeModel: ModelConfig = {
+      id: defaultId,
+      name: `${defaultId} (${runtimeConfig.provider})`,
+      provider:
+        runtimeConfig.provider === 'openai'
+          ? 'openai'
+          : runtimeConfig.provider === 'ollama'
+            ? 'ollama'
+            : 'custom',
+      temperature: runtimeConfig.temperature,
+      maxTokens: runtimeConfig.maxTokens,
+      topP: runtimeConfig.topP,
+      frequencyPenalty: 0,
+      presencePenalty: 0,
+    }
+    return [runtimeModel, ...base]
+  }, [models, runtimeConfig])
+
+  const [newAgentForm, setNewAgentForm] = useState(() => ({
     name: '',
     goal: '',
-    model: 'gpt-4o-mini',
-    tools: [] as AgentTool[]
-  })
+    model: getLLMRuntimeConfig().defaultModel || 'llama3.2',
+    tools: [] as AgentTool[],
+  }))
 
-  const [newConversationForm, setNewConversationForm] = useState({
+  const [newConversationForm, setNewConversationForm] = useState(() => ({
     title: '',
     systemPrompt: '',
-    model: 'gpt-4o-mini'
-  })
+    model: getLLMRuntimeConfig().defaultModel || 'llama3.2',
+  }))
 
   const activeConversation = useMemo(() => 
     conversations?.find(c => c.id === activeConversationId), 
@@ -345,22 +396,21 @@ function App() {
   // ride through `providerOptions` for openai-compatible providers
   // (and are correctly suppressed for hosted providers + local-wasm).
   const chatProviderOptions = useMemo(() => {
-    const cfg = getLLMRuntimeConfig()
     return getRuntimeProviderOptions({
-      ...cfg,
-      topK: activeConversation?.topK ?? cfg.topK,
-      minP: activeConversation?.minP ?? cfg.minP,
-      repeatPenalty: activeConversation?.repeatPenalty ?? cfg.repeatPenalty,
+      ...runtimeConfig,
+      topK: activeConversation?.topK ?? runtimeConfig.topK,
+      minP: activeConversation?.minP ?? runtimeConfig.minP,
+      repeatPenalty: activeConversation?.repeatPenalty ?? runtimeConfig.repeatPenalty,
     })
-  }, [activeConversation?.topK, activeConversation?.minP, activeConversation?.repeatPenalty])
+  }, [runtimeConfig, activeConversation?.topK, activeConversation?.minP, activeConversation?.repeatPenalty])
 
   const chat = useStreamingChat({
     model: activeConversation?.model,
     system: activeConversation?.systemPrompt,
-    temperature: activeConversation?.temperature,
+    temperature: activeConversation?.temperature ?? appSettings?.defaultTemperature,
     topP: activeConversation?.topP,
     topK: activeConversation?.topK,
-    maxOutputTokens: activeConversation?.maxTokens,
+    maxOutputTokens: activeConversation?.maxTokens ?? appSettings?.defaultMaxTokens,
     providerOptions: chatProviderOptions,
   })
   // `chat.send` / `chat.reset` / `chat.abort` are stable (useCallback w/
@@ -383,6 +433,14 @@ function App() {
 
   const tabOrder = useMemo(() => [...TAB_ORDER], [])
   const contentRef = useRef<HTMLDivElement>(null)
+  const messagesEndRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const el = messagesEndRef.current
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth', block: 'end' })
+    }
+  }, [conversationMessages.length, chat.text, isStreaming])
 
   const handlePreloadTab = useCallback(async (tabName: string) => {
     const componentMap: Record<string, () => Promise<unknown>> = {
@@ -545,14 +603,18 @@ function App() {
     setConversations(prev => [newConv, ...(prev || [])])
     setActiveConversationId(newConv.id)
     setNewConversationDialog(false)
-    setNewConversationForm({ title: '', systemPrompt: '', model: 'gpt-4o-mini' })
+    setNewConversationForm({
+      title: '',
+      systemPrompt: '',
+      model: runtimeConfig.defaultModel || 'llama3.2',
+    })
     toast.success('Conversation created')
     
     analytics.track('conversation_created', 'chat', 'create_conversation', {
       label: newConv.title,
       metadata: { model: newConv.model, hasSystemPrompt: !!newConv.systemPrompt }
     })
-  }, [newConversationForm, setConversations])
+  }, [newConversationForm, runtimeConfig.defaultModel, setConversations])
 
   /**
    * Records a cost entry for an LLM call and decrements active budgets.
@@ -623,18 +685,17 @@ function App() {
         throw new Error('Conversation not found')
       }
 
-      // Build a real ModelMessage[] history (PR 1.h). Replaces the prior
-      // `spark.llmPrompt` text-wrapper hack which concatenated the
-      // entire transcript into one user prompt; the AI-SDK path
-      // accepts proper role-tagged messages, so the model now sees
-      // its own prior turns as `assistant` messages and the
-      // configured `systemPrompt` rides through `useStreamingChat`'s
-      // `system` option (set at hook construction above).
-      const currentMessages = messages?.filter(m => m.conversationId === activeConversationId) || []
-      const history: ModelMessage[] = currentMessages.map(m => ({
-        role: m.role,
-        content: m.content,
-      } as ModelMessage))
+      // Build a real ModelMessage[] history bounded by the user's
+      // context-window setting so local models with compact `n_ctx`
+      // don't overflow on long conversations.
+      const { conversationMessages: currentMessages, history } = buildScopedHistory(
+        messages,
+        activeConversationId,
+        {
+          useConversationContext: appSettings?.useConversationContext,
+          contextWindowSize: appSettings?.contextWindowSize,
+        },
+      )
 
       const response = await chatSend(content, history)
 
@@ -666,7 +727,7 @@ function App() {
 
       setConversations(prev => (prev || []).map(c => 
         c.id === activeConversationId 
-          ? { ...c, updatedAt: Date.now() }
+          ? { ...c, updatedAt: Date.now(), messageCount: currentMessages.length + 2 }
           : c
       ))
 
@@ -681,7 +742,7 @@ function App() {
         content.length
       const tokensIn = Math.ceil(promptApproxLen / 4)
       const tokensOut = Math.ceil(response.length / 4)
-      const modelId = conversation?.model || 'gpt-4o-mini'
+      const modelId = conversation?.model || runtimeConfig.defaultModel || 'llama3.2'
       trackCost(tokensIn, tokensOut, modelId, 'conversation', activeConversationId, conversation?.title || 'Conversation')
 
       analytics.track('chat_message_received', 'chat', 'receive_response', {
@@ -700,7 +761,7 @@ function App() {
       })
       chatReset()
     }
-  }, [activeConversationId, conversations, messages, setMessages, setConversations, trackCost, chatSend, chatReset])
+  }, [activeConversationId, conversations, messages, appSettings?.useConversationContext, appSettings?.contextWindowSize, runtimeConfig.defaultModel, setMessages, setConversations, trackCost, chatSend, chatReset])
 
   const createAgent = useCallback(() => {
     const now = Date.now()
@@ -716,14 +777,19 @@ function App() {
 
     setAgents(prev => [newAgent, ...(prev || [])])
     setNewAgentDialog(false)
-    setNewAgentForm({ name: '', goal: '', model: 'gpt-4o-mini', tools: [] })
+    setNewAgentForm({
+      name: '',
+      goal: '',
+      model: runtimeConfig.defaultModel || 'llama3.2',
+      tools: [],
+    })
     toast.success('Agent created')
     
     analytics.track('agent_created', 'agent', 'create_agent', {
       label: newAgent.name,
       metadata: { model: newAgent.model, tools: newAgent.tools, hasGoal: !!newAgent.goal }
     })
-  }, [newAgentForm, setAgents])
+  }, [newAgentForm, runtimeConfig.defaultModel, setAgents])
 
   const runAgent = useCallback(async (agentId: string) => {
     const agent = agents?.find(a => a.id === agentId)
@@ -756,86 +822,20 @@ function App() {
     })
 
     try {
-      const steps: AgentRun['steps'] = []
-      let tokensIn = 0
-      let tokensOut = 0
-
-      const planningPrompt = spark.llmPrompt`You are an AI agent with the following goal: "${agent.goal}"
-
-Available tools: ${agent.tools.join(', ')}
-
-Create a brief plan (2-3 sentences) for how you would accomplish this goal using the available tools.`
-
-      const planResponse = await spark.llm(planningPrompt, agent.model)
-      tokensIn += Math.ceil(planningPrompt.length / 4)
-      tokensOut += Math.ceil(planResponse.length / 4)
-      
-      steps.push({
-        id: `step-${Date.now()}`,
-        type: 'planning',
-        content: planResponse,
-        timestamp: Date.now()
+      const { steps, finalResult, tokensIn, tokensOut, modelId } = await executeTrueAIAgentRun({
+        agent,
+        runId,
+        defaultModel: runtimeConfig.defaultModel,
+        timeoutMs: appSettings?.agentTimeout,
+        executor: toolExecutor,
+        onStepsUpdate: (updatedSteps) => {
+          setAgentRuns(prev => (prev || []).map(r =>
+            r.id === runId ? { ...r, steps: updatedSteps } : r
+          ))
+        },
       })
 
-      setAgentRuns(prev => (prev || []).map(r => 
-        r.id === runId ? { ...r, steps } : r
-      ))
-
-      await new Promise(resolve => setTimeout(resolve, 1000))
-
-      for (const tool of agent.tools) {
-        const toolPrompt = spark.llmPrompt`Based on your plan: "${planResponse}"
-
-Use the ${tool} tool to help achieve the goal: "${agent.goal}"
-
-Describe what input you would give to the ${tool} tool (one sentence).`
-
-        const toolInput = await spark.llm(toolPrompt, agent.model)
-        tokensIn += Math.ceil(toolPrompt.length / 4)
-        tokensOut += Math.ceil(toolInput.length / 4)
-
-        // Execute the tool through the real AgentToolExecutor. Tools that
-        // require a third-party provider (web_search, image_generator,
-        // translator) honestly fail-closed in this local-first runtime;
-        // file_reader and api_caller perform real I/O; the rest run
-        // pure-JS logic. See src/lib/agent-tools.ts.
-        const toolStart = Date.now()
-        const toolResult = await toolExecutor.executeTool(tool, toolInput)
-        const toolDuration = Date.now() - toolStart
-
-        steps.push({
-          id: `step-${Date.now()}`,
-          type: 'tool_call',
-          content: `Executing ${tool}`,
-          toolName: tool,
-          toolInput,
-          toolOutput: toolResult.output,
-          timestamp: Date.now(),
-          duration: toolDuration,
-          success: toolResult.success,
-        })
-
-        setAgentRuns(prev => (prev || []).map(r => 
-          r.id === runId ? { ...r, steps: [...steps] } : r
-        ))
-
-        await new Promise(resolve => setTimeout(resolve, 200))
-      }
-
-      const finalPrompt = spark.llmPrompt`Based on your plan and the tool results, provide a final summary (2-3 sentences) of what was accomplished for the goal: "${agent.goal}"`
-
-      const finalResult = await spark.llm(finalPrompt, agent.model)
-      tokensIn += Math.ceil(finalPrompt.length / 4)
-      tokensOut += Math.ceil(finalResult.length / 4)
-
-      steps.push({
-        id: `step-${Date.now()}`,
-        type: 'decision',
-        content: finalResult,
-        timestamp: Date.now()
-      })
-
-      const costEstimate = trackCost(tokensIn, tokensOut, agent.model, 'agent', agentId, agent.name)
+      const costEstimate = trackCost(tokensIn, tokensOut, modelId, 'agent', agentId, agent.name)
 
       setAgentRuns(prev => (prev || []).map(r => 
         r.id === runId ? { 
@@ -862,12 +862,13 @@ Describe what input you would give to the ${tool} tool (one sentence).`
         metadata: { agentId, stepsCount: steps.length }
       })
     } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error)
       setAgentRuns(prev => (prev || []).map(r => 
         r.id === runId ? { 
           ...r, 
           status: 'error',
           completedAt: Date.now(),
-          error: 'Agent execution failed'
+          error: errorMessage || 'Agent execution failed'
         } : r
       ))
 
@@ -882,10 +883,10 @@ Describe what input you would give to the ${tool} tool (one sentence).`
       analytics.track('agent_run_failed', 'agent', 'agent_run_error', {
         label: agent.name,
         duration: executionTime,
-        metadata: { agentId, error: String(error) }
+        metadata: { agentId, error: errorMessage }
       })
     }
-  }, [agents, setAgents, setAgentRuns, trackCost])
+  }, [agents, appSettings?.agentTimeout, runtimeConfig.defaultModel, setAgents, setAgentRuns, trackCost])
 
   const handleProvideFeedback = useCallback((agentId: string) => {
     const recentRun = agentRuns?.filter(r => r.agentId === agentId && r.status === 'completed')
@@ -1103,18 +1104,61 @@ Describe what input you would give to the ${tool} tool (one sentence).`
   }, [setMessages])
 
   const regenerateMessage = useCallback(async (messageId: string) => {
-    const message = messages?.find(m => m.id === messageId)
-    if (!message || message.role !== 'assistant' || !activeConversationId) return
+    if (!activeConversationId) return
+    const target = resolveRegenerateTarget(conversationMessages, messageId, {
+      useConversationContext: appSettings?.useConversationContext,
+      contextWindowSize: appSettings?.contextWindowSize,
+    })
+    if (!target) return
 
-    const messageIndex = messages?.findIndex(m => m.id === messageId)
-    if (messageIndex === undefined || messageIndex < 1 || !messages) return
+    const conversation = conversations?.find(c => c.id === activeConversationId)
+    if (!conversation) return
 
-    const previousMessage = messages[messageIndex - 1]
-    if (!previousMessage || previousMessage.role !== 'user') return
-
+    // Remove the stale assistant reply without duplicating the user prompt.
     setMessages(prev => (prev || []).filter(m => m.id !== messageId))
-    await sendMessage(previousMessage.content)
-  }, [messages, activeConversationId, setMessages, sendMessage])
+
+    const startTime = Date.now()
+    try {
+      const response = await chatSend(target.userPrompt, target.history)
+      if (response.length === 0) {
+        chatReset()
+        return
+      }
+      const regenerated: Message = {
+        id: `msg-${crypto.randomUUID()}`,
+        conversationId: activeConversationId,
+        role: 'assistant',
+        content: response,
+        timestamp: Date.now(),
+        model: conversation.model,
+      }
+      setMessages(prev => [...(prev || []), regenerated])
+      chatReset()
+
+      const promptApproxLen =
+        (conversation.systemPrompt?.length ?? 0) +
+        target.history.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0) +
+        target.userPrompt.length
+      const tokensIn = Math.ceil(promptApproxLen / 4)
+      const tokensOut = Math.ceil(response.length / 4)
+      trackCost(
+        tokensIn,
+        tokensOut,
+        conversation.model || runtimeConfig.defaultModel || 'llama3.2',
+        'conversation',
+        activeConversationId,
+        conversation.title || 'Conversation',
+      )
+      analytics.track('chat_message_received', 'chat', 'regenerate_response', {
+        duration: Date.now() - startTime,
+        metadata: { model: conversation.model, responseLength: response.length, tokenCount: tokensOut },
+      })
+    } catch (error) {
+      toast.error('Failed to regenerate response')
+      console.error(error)
+      chatReset()
+    }
+  }, [activeConversationId, conversationMessages, conversations, appSettings?.useConversationContext, appSettings?.contextWindowSize, runtimeConfig.defaultModel, setMessages, chatSend, chatReset, trackCost])
 
   const exportMessage = useCallback((message: Message) => {
     const content = `${message.role.toUpperCase()} (${new Date(message.timestamp).toLocaleString()}):\n\n${message.content}`
@@ -1451,16 +1495,14 @@ Describe what input you would give to the ${tool} tool (one sentence).`
       const result = await runWorkflow(workflow, {
         toolExecutor,
         resolveAgent,
-        defaultModel: appSettings?.defaultTemperature !== undefined
-          ? (agents?.[0]?.model ?? 'gpt-4o-mini')
-          : 'gpt-4o-mini',
+        defaultModel: runtimeConfig.defaultModel || agents?.[0]?.model || 'llama3.2',
         onStep,
       })
 
       // Cost tracking — tokens may be 0 if the workflow had no agent
       // nodes, in which case trackCost still records a zero entry to
       // make the run discoverable in the cost dashboard.
-      const primaryModel = result.modelsUsed[0] ?? 'gpt-4o-mini'
+      const primaryModel = result.modelsUsed[0] ?? (runtimeConfig.defaultModel || 'llama3.2')
       if (result.tokensIn > 0 || result.tokensOut > 0) {
         trackCost(result.tokensIn, result.tokensOut, primaryModel, 'workflow', workflow.id, workflow.name)
       }
@@ -1507,7 +1549,7 @@ Describe what input you would give to the ${tool} tool (one sentence).`
         metadata: { workflowId: id, executionId, error: String(error) },
       })
     }
-  }, [workflows, agents, appSettings, setWorkflowExecutions, trackCost])
+  }, [workflows, agents, runtimeConfig.defaultModel, setWorkflowExecutions, trackCost])
 
   const useWorkflowTemplate = useCallback((template: WorkflowTemplate) => {
     const newWorkflow: Workflow = {
@@ -1913,6 +1955,9 @@ Describe what input you would give to the ${tool} tool (one sentence).`
                         <MessageBubble 
                           key={msg.id} 
                           message={msg}
+                          markdownEnabled={appSettings?.markdownEnabled ?? true}
+                          showTimestamp={appSettings?.showTimestamps ?? true}
+                          showAvatar={appSettings?.showAvatars ?? true}
                           onEdit={editMessage}
                           onDelete={deleteMessage}
                           onRegenerate={regenerateMessage}
@@ -1932,6 +1977,7 @@ Describe what input you would give to the ${tool} tool (one sentence).`
                           )}
                         </div>
                       )}
+                      <div ref={messagesEndRef} />
                     </ScrollArea>
 
                     <div className="pt-3 sm:pt-4 border-t border-border mt-3 sm:mt-4">
@@ -2075,7 +2121,7 @@ Describe what input you would give to the ${tool} tool (one sentence).`
                         setNewAgentForm({
                           name: template.name,
                           goal: template.goal,
-                          model: 'gpt-4o-mini',
+                          model: runtimeConfig.defaultModel || 'llama3.2',
                           tools: template.tools
                         })
                         setNewAgentDialog(true)
@@ -2697,7 +2743,7 @@ Describe what input you would give to the ${tool} tool (one sentence).`
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {models?.map(model => (
+                  {availableModels.map(model => (
                     <SelectItem key={model.id} value={model.id}>
                       {model.name}
                     </SelectItem>
@@ -2768,7 +2814,7 @@ Describe what input you would give to the ${tool} tool (one sentence).`
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {models?.map(model => (
+                  {availableModels.map(model => (
                     <SelectItem key={model.id} value={model.id}>
                       {model.name}
                     </SelectItem>
@@ -2779,16 +2825,28 @@ Describe what input you would give to the ${tool} tool (one sentence).`
 
             <div className="space-y-2">
               <Label>Tools</Label>
-              <div className="space-y-2">
-                {(['calculator', 'datetime', 'memory', 'web_search'] as AgentTool[]).map(tool => (
+              <div className="grid grid-cols-2 gap-2">
+                {([
+                  'calculator',
+                  'datetime',
+                  'memory',
+                  'json_parser',
+                  'data_analyzer',
+                  'validator',
+                  'summarizer',
+                  'sentiment_analyzer',
+                  'file_reader',
+                  'api_caller',
+                  'web_search',
+                ] as AgentTool[]).map(tool => (
                   <div key={tool} className="flex items-center space-x-2">
                     <Checkbox
                       id={`tool-${tool}`}
                       checked={newAgentForm.tools.includes(tool)}
                       onCheckedChange={() => toggleAgentTool(tool)}
                     />
-                    <Label htmlFor={`tool-${tool}`} className="capitalize cursor-pointer">
-                      {tool.replace('_', ' ')}
+                    <Label htmlFor={`tool-${tool}`} className="capitalize cursor-pointer text-xs sm:text-sm">
+                      {tool.replace(/_/g, ' ')}
                     </Label>
                   </div>
                 ))}
@@ -2828,7 +2886,7 @@ Describe what input you would give to the ${tool} tool (one sentence).`
         <>
           <ConversationSettings
             conversation={activeConversation}
-            models={models || []}
+            models={availableModels}
             onUpdate={(updates) => updateConversation(activeConversation.id, updates)}
             open={conversationSettingsOpen}
             onOpenChange={setConversationSettingsOpen}
@@ -2998,8 +3056,8 @@ Describe what input you would give to the ${tool} tool (one sentence).`
           toastSuccess: true,
           toastInfo: true,
           analyticsEnabled: true,
-          crashReportsEnabled: true,
-          telemetryEnabled: true,
+          crashReportsEnabled: false,
+          telemetryEnabled: false,
           localStorageEnabled: true,
           encryptData: false,
           clearDataOnExit: false,

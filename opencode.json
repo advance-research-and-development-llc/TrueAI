@@ -1,0 +1,20 @@
+{
+  "mcp": {
+    "servers": {
+      "trueai-local": {
+        "type": "local",
+        "command": [
+          "node",
+          "./scripts/mcp-server.mjs"
+        ]
+      },
+      "trueai-dev": {
+        "type": "local",
+        "command": [
+          "node",
+          "./scripts/trueai-dev-mcp.mjs"
+        ]
+      }
+    }
+  }
+}

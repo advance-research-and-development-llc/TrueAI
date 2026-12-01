@@ -1,7 +1,7 @@
 /**
  * APK update check (sideload path).
  *
- * Polls the GitHub Releases API for `smackypants/trueai-localai`, compares the
+ * Polls the GitHub Releases API for `advance-research-and-development-llc/TrueAI`, compares the
  * latest release tag to the running app version (`__APP_VERSION__` injected by
  * Vite from `package.json`), and if a newer release exists, returns the APK
  * asset URL so the UI can prompt the user to download it.
@@ -18,7 +18,7 @@
 import { getAppVersion } from './diagnostics'
 
 const RELEASES_API_URL =
-  'https://api.github.com/repos/smackypants/trueai-localai/releases/latest'
+  'https://api.github.com/repos/advance-research-and-development-llc/TrueAI/releases/latest'
 const CACHE_KEY = 'trueai.apkUpdateCheck.v1'
 const CHECK_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
 

@@ -11,9 +11,9 @@
  * Design notes:
  *  - Each non-control node receives the previous node's output as
  *    its input. Initial input is the empty string.
- *  - Decision nodes evaluate `data.condition` as a JS expression with
- *    `last` (string) and `vars` (Record<string, unknown>) in scope,
- *    inside a `new Function(...)` sandbox. A truthy result picks the
+ *  - Decision nodes evaluate `data.condition` via a safe, zero-eval
+ *    recursive-descent expression evaluator with `last` (string) and
+ *    `vars` (Record<string, unknown>) in scope. A truthy result picks the
  *    edge whose `condition === 'true'` (or the first outgoing edge
  *    when none match); a falsy result picks `'false'` / second edge.
  *  - Loop nodes iterate their (single) outgoing edge `iterations`
@@ -90,17 +90,255 @@ function outgoing(edges: WorkflowEdge[], from: string): WorkflowEdge[] {
   return edges.filter(e => e.source === from)
 }
 
-/** Evaluate a decision condition in a `new Function` sandbox. Returns
- *  `true` on parse/eval errors so a typo doesn't dead-end the run. */
-function evalCondition(
+type CondToken =
+  | { type: 'num'; value: number }
+  | { type: 'str'; value: string }
+  | { type: 'id'; value: string }
+  | { type: 'op'; value: string }
+
+const FORBIDDEN_PROPS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function tokenizeCondition(expr: string): CondToken[] {
+  const tokens: CondToken[] = []
+  let i = 0
+  while (i < expr.length) {
+    const ch = expr[i]
+    if (/\s/.test(ch)) {
+      i++
+      continue
+    }
+    const three = expr.slice(i, i + 3)
+    if (three === '===' || three === '!==') {
+      tokens.push({ type: 'op', value: three })
+      i += 3
+      continue
+    }
+    const two = expr.slice(i, i + 2)
+    if (two === '&&' || two === '||' || two === '==' || two === '!=' || two === '<=' || two === '>=') {
+      tokens.push({ type: 'op', value: two })
+      i += 2
+      continue
+    }
+    if ('()[].,!<>+-*/'.includes(ch)) {
+      tokens.push({ type: 'op', value: ch })
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch
+      i++
+      let str = ''
+      while (i < expr.length && expr[i] !== quote) {
+        if (expr[i] === '\\' && i + 1 < expr.length) {
+          i++
+          str += expr[i]
+        } else {
+          str += expr[i]
+        }
+        i++
+      }
+      if (i >= expr.length) throw new Error('Unterminated string literal')
+      i++
+      tokens.push({ type: 'str', value: str })
+      continue
+    }
+    if (/[0-9]/.test(ch)) {
+      const start = i
+      while (i < expr.length && /[0-9.]/.test(expr[i])) i++
+      const n = Number(expr.slice(start, i))
+      if (!Number.isFinite(n)) throw new Error('Invalid number')
+      tokens.push({ type: 'num', value: n })
+      continue
+    }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      const start = i
+      while (i < expr.length && /[a-zA-Z0-9_$]/.test(expr[i])) i++
+      tokens.push({ type: 'id', value: expr.slice(start, i) })
+      continue
+    }
+    throw new Error(`Unexpected character "${ch}"`)
+  }
+  return tokens
+}
+
+/**
+ * Evaluate a decision condition with a safe, zero-eval recursive-descent
+ * parser (no `eval` / `new Function`, blocking prototype access and global
+ * escapes). Returns `true` on empty or malformed expressions so a typo
+ * doesn't dead-end the run.
+ */
+export function evalCondition(
   expr: string | undefined,
   last: string,
   vars: Record<string, unknown>,
 ): boolean {
   if (!expr || !expr.trim()) return true
   try {
-    const fn = new Function('last', 'vars', `"use strict"; return (${expr});`)
-    return Boolean(fn(last, vars))
+    const tokens = tokenizeCondition(expr)
+    let pos = 0
+    const peek = () => tokens[pos]
+    const consumeOp = (op: string): boolean => {
+      const t = tokens[pos]
+      if (t && t.type === 'op' && t.value === op) {
+        pos++
+        return true
+      }
+      return false
+    }
+
+    const parseOr = (): unknown => {
+      let left = parseAnd()
+      while (consumeOp('||')) {
+        const right = parseAnd()
+        left = left || right
+      }
+      return left
+    }
+
+    const parseAnd = (): unknown => {
+      let left = parseEquality()
+      while (consumeOp('&&')) {
+        const right = parseEquality()
+        left = left && right
+      }
+      return left
+    }
+
+    const parseEquality = (): unknown => {
+      let left = parseComparison()
+      while (true) {
+        if (consumeOp('===')) left = left === parseComparison()
+        else if (consumeOp('!==')) left = left !== parseComparison()
+        else if (consumeOp('==')) left = left == parseComparison()
+        else if (consumeOp('!=')) left = left != parseComparison()
+        else break
+      }
+      return left
+    }
+
+    const parseComparison = (): unknown => {
+      let left = parseAdditive()
+      while (true) {
+        if (consumeOp('<=')) left = Number(left) <= Number(parseAdditive())
+        else if (consumeOp('>=')) left = Number(left) >= Number(parseAdditive())
+        else if (consumeOp('<')) left = Number(left) < Number(parseAdditive())
+        else if (consumeOp('>')) left = Number(left) > Number(parseAdditive())
+        else break
+      }
+      return left
+    }
+
+    const parseAdditive = (): unknown => {
+      let left = parseMultiplicative()
+      while (true) {
+        if (consumeOp('+')) {
+          const right = parseMultiplicative()
+          left =
+            typeof left === 'string' || typeof right === 'string'
+              ? String(left) + String(right)
+              : Number(left) + Number(right)
+        } else if (consumeOp('-')) {
+          left = Number(left) - Number(parseMultiplicative())
+        } else {
+          break
+        }
+      }
+      return left
+    }
+
+    const parseMultiplicative = (): unknown => {
+      let left = parseUnary()
+      while (true) {
+        if (consumeOp('*')) left = Number(left) * Number(parseUnary())
+        else if (consumeOp('/')) left = Number(left) / Number(parseUnary())
+        else break
+      }
+      return left
+    }
+
+    const parseUnary = (): unknown => {
+      if (consumeOp('!')) return !parseUnary()
+      if (consumeOp('-')) return -Number(parseUnary())
+      if (consumeOp('+')) return +Number(parseUnary())
+      return parsePostfix()
+    }
+
+    const parsePostfix = (): unknown => {
+      let target = parsePrimary()
+      while (true) {
+        if (consumeOp('.')) {
+          const propTok = tokens[pos]
+          if (!propTok || propTok.type !== 'id') throw new Error('Expected property name')
+          pos++
+          const prop = propTok.value
+          if (FORBIDDEN_PROPS.has(prop)) throw new Error('Forbidden property')
+          // Allow safe read-only string methods when followed by `(...)`.
+          if (consumeOp('(')) {
+            const args: unknown[] = []
+            if (!consumeOp(')')) {
+              args.push(parseOr())
+              while (consumeOp(',')) args.push(parseOr())
+              if (!consumeOp(')')) throw new Error('Expected ")"')
+            }
+            const s = typeof target === 'string' ? target : ''
+            if (prop === 'includes') target = s.includes(String(args[0] ?? ''))
+            else if (prop === 'startsWith') target = s.startsWith(String(args[0] ?? ''))
+            else if (prop === 'endsWith') target = s.endsWith(String(args[0] ?? ''))
+            else if (prop === 'toLowerCase') target = s.toLowerCase()
+            else if (prop === 'toUpperCase') target = s.toUpperCase()
+            else if (prop === 'trim') target = s.trim()
+            else throw new Error(`Unsupported method "${prop}"`)
+          } else if (prop === 'length' && (typeof target === 'string' || Array.isArray(target))) {
+            target = target.length
+          } else if (target && typeof target === 'object' && Object.prototype.hasOwnProperty.call(target, prop)) {
+            target = (target as Record<string, unknown>)[prop]
+          } else {
+            target = undefined
+          }
+        } else if (consumeOp('[')) {
+          const key = String(parseOr())
+          if (!consumeOp(']')) throw new Error('Expected "]"')
+          if (FORBIDDEN_PROPS.has(key)) throw new Error('Forbidden property')
+          if (target && typeof target === 'object' && Object.prototype.hasOwnProperty.call(target, key)) {
+            target = (target as Record<string, unknown>)[key]
+          } else {
+            target = undefined
+          }
+        } else {
+          break
+        }
+      }
+      return target
+    }
+
+    const parsePrimary = (): unknown => {
+      const t = peek()
+      if (!t) throw new Error('Unexpected end of expression')
+      if (t.type === 'num' || t.type === 'str') {
+        pos++
+        return t.value
+      }
+      if (t.type === 'id') {
+        pos++
+        if (t.value === 'true') return true
+        if (t.value === 'false') return false
+        if (t.value === 'null') return null
+        if (t.value === 'undefined') return undefined
+        if (t.value === 'last') return last
+        if (t.value === 'vars') return vars
+        throw new Error(`Unknown identifier "${t.value}"`)
+      }
+      if (consumeOp('(')) {
+        const val = parseOr()
+        if (!consumeOp(')')) throw new Error('Missing closing parenthesis')
+        return val
+      }
+      throw new Error('Unexpected token')
+    }
+
+    const result = parseOr()
+    if (pos !== tokens.length) throw new Error('Unexpected trailing tokens')
+    return Boolean(result)
   } catch {
     return true
   }

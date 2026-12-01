@@ -60,7 +60,7 @@ function parseLearnings(text) {
   let current = null;
 
   for (const line of lines) {
-    const m = line.match(/^##\s+(\d{4}-\d{2}-\d{2})\b\s*[—\-]\s*(.+)$/);
+    const m = line.match(/^##\s+(\d{4}-\d{2}-\d{2})\b\s*[—-]\s*(.+)$/);
     if (m) {
       if (current) entries.push(current);
       current = { date: m[1], title: m[2].trim(), lines: [line] };
