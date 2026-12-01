@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { runWorkflow } from './workflow-runtime'
+import { evalCondition, runWorkflow } from './workflow-runtime'
 import type { Workflow } from './workflow-types'
 import type { AgentTool } from './types'
 
@@ -394,5 +394,30 @@ describe('runWorkflow', () => {
     })
     await runWorkflow(wf, { toolExecutor: { executeTool }, onStep })
     expect(onStep).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('evalCondition — safe zero-eval evaluator', () => {
+  it('evaluates comparisons, logical ops, arithmetic, string methods, and vars lookup', () => {
+    expect(evalCondition('last.length > 3 && last.includes("ok")', 'all ok!', {})).toBe(true)
+    expect(evalCondition('last.startsWith("err") || vars.retries >= 3', 'done', { retries: 3 })).toBe(true)
+    expect(evalCondition('last.startsWith("err") || vars.retries >= 3', 'done', { retries: 1 })).toBe(false)
+    expect(evalCondition('vars["status"] === "ready" && !vars.blocked', '', { status: 'ready', blocked: false })).toBe(true)
+    expect(evalCondition('last.trim().toLowerCase() === "yes"', '  YES  ', {})).toBe(true)
+    expect(evalCondition('2 + 3 * 4 === 14', '', {})).toBe(true)
+    expect(evalCondition('last.endsWith("!") && vars.count !== 0', 'hi!', { count: 2 })).toBe(true)
+  })
+
+  it('refuses prototype/global escapes safely without executing arbitrary code', () => {
+    const sideEffect = vi.fn()
+    ;(globalThis as unknown as { __wfEscape?: () => void }).__wfEscape = sideEffect
+    try {
+      // Malformed / disallowed expressions fall back cleanly to true without invoking globals.
+      expect(evalCondition('__wfEscape()', '', {})).toBe(true)
+      expect(evalCondition('vars.constructor.constructor("return 1")()', '', {})).toBe(true)
+      expect(sideEffect).not.toHaveBeenCalled()
+    } finally {
+      delete (globalThis as unknown as { __wfEscape?: () => void }).__wfEscape
+    }
   })
 })

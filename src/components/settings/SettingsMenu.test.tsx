@@ -18,6 +18,9 @@ vi.mock('./AISettings', () => ({
 vi.mock('./LLMRuntimeSettings', () => ({
   LLMRuntimeSettings: () => <div data-testid="panel-llm">LLMRuntimeSettings</div>,
 }))
+vi.mock('./MCPServersSettings', () => ({
+  MCPServersSettings: () => <div data-testid="panel-mcp">MCPServersSettings</div>,
+}))
 vi.mock('./NotificationSettings', () => ({
   NotificationSettings: () => <div data-testid="panel-notifications">NotificationSettings</div>,
 }))
@@ -239,6 +242,19 @@ describe('SettingsMenu', () => {
     )
     fireEvent.click(screen.getByText('LLM Runtime'))
     expect(screen.getByTestId('panel-llm')).toBeInTheDocument()
+  })
+
+  it('switches to MCP Servers panel when button clicked', () => {
+    render(
+      <SettingsMenu
+        open={true}
+        onOpenChange={vi.fn()}
+        settings={defaultSettings}
+        onSettingsChange={vi.fn()}
+      />
+    )
+    fireEvent.click(screen.getByText('MCP Servers'))
+    expect(screen.getByTestId('panel-mcp')).toBeInTheDocument()
   })
 
   it('switches to AI Behavior panel when button clicked', () => {

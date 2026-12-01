@@ -14,6 +14,7 @@ import { Code, Flask, Package, FileCode, Eye, Download, Trash, Sparkle, CheckCir
 import { toast } from 'sonner'
 import { motion, AnimatePresence } from 'framer-motion'
 import { analytics } from '@/lib/analytics'
+import { getLLMRuntimeConfig } from '@/lib/llm-runtime/config'
 import { FRAMEWORK_CONFIGS, getFrameworkConfig, getFrameworkPromptInstructions } from '@/lib/framework-configs'
 import type { AppProject, AppFile, TestResult, AppTemplate, Framework } from '@/lib/app-builder-types'
 import { CodeEditor } from './CodeEditor'
@@ -345,8 +346,13 @@ Return ONLY valid JSON in this exact format:
 }`
       }
 
-      const response = await spark.llm(codeGenPrompt, 'gpt-4o')
-      const result = JSON.parse(response)
+      const targetModel = getLLMRuntimeConfig().defaultModel || undefined
+      const response = await spark.llm(codeGenPrompt, targetModel, true)
+      const cleanedJson = response
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+      const result = JSON.parse(cleanedJson)
 
       if (!result.files || !Array.isArray(result.files)) {
         throw new Error('Invalid response format')

@@ -17,8 +17,8 @@
     "androidOnly": true,
     "timeoutMs": 5000,
     "github": {
-      "owner": "smackypants",
-      "repo": "trueai-localai",
+      "owner": "advance-research-and-development-llc",
+      "repo": "TrueAI",
       "labels": ["bug", "auto-reported"]
     }
   }

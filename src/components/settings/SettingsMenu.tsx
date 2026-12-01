@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Gear, Palette, Bell, Lock, Database, Sparkle, Lightning, Cpu} from '@phosphor-icons/react'
+import { Gear, Palette, Bell, Lock, Database, Sparkle, Lightning, Cpu, Plugs } from '@phosphor-icons/react'
 import { GeneralSettings } from './GeneralSettings'
 import { AppearanceSettings } from './AppearanceSettings'
 import { NotificationSettings } from './NotificationSettings'
@@ -11,6 +11,7 @@ import { DataSettings } from './DataSettings'
 import { AdvancedSettings } from './AdvancedSettings'
 import { AISettings } from './AISettings'
 import { LLMRuntimeSettings } from './LLMRuntimeSettings'
+import { MCPServersSettings } from './MCPServersSettings'
 import { useIsMobile } from '@/hooks/use-mobile'
 import type { AppSettings } from '@/lib/types'
 
@@ -75,6 +76,13 @@ export function SettingsMenu({ open, onOpenChange, settings, onSettingsChange }:
                       onValueChange={setActiveTab}
                     />
                     <SettingsTabButton
+                      value="mcp"
+                      activeTab={activeTab}
+                      icon={<Plugs weight="fill" size={20} />}
+                      label="MCP Servers"
+                      onValueChange={setActiveTab}
+                    />
+                    <SettingsTabButton
                       value="notifications"
                       activeTab={activeTab}
                       icon={<Bell weight="fill" size={20} />}
@@ -108,7 +116,7 @@ export function SettingsMenu({ open, onOpenChange, settings, onSettingsChange }:
             )}
 
             {isMobile && (
-              <TabsList className="w-full grid grid-cols-4 lg:hidden mx-4 mt-2 mb-4">
+              <TabsList className="w-full grid grid-cols-6 lg:hidden mx-4 mt-2 mb-4">
                 <TabsTrigger value="general" className="gap-1 text-xs">
                   <Gear size={16} />
                   <span className="hidden sm:inline">General</span>
@@ -120,6 +128,14 @@ export function SettingsMenu({ open, onOpenChange, settings, onSettingsChange }:
                 <TabsTrigger value="ai" className="gap-1 text-xs">
                   <Sparkle size={16} />
                   <span className="hidden sm:inline">AI</span>
+                </TabsTrigger>
+                <TabsTrigger value="llm-runtime" className="gap-1 text-xs">
+                  <Cpu size={16} />
+                  <span className="hidden sm:inline">LLM</span>
+                </TabsTrigger>
+                <TabsTrigger value="mcp" className="gap-1 text-xs">
+                  <Plugs size={16} />
+                  <span className="hidden sm:inline">MCP</span>
                 </TabsTrigger>
                 <TabsTrigger value="data" className="gap-1 text-xs">
                   <Database size={16} />
@@ -145,6 +161,10 @@ export function SettingsMenu({ open, onOpenChange, settings, onSettingsChange }:
 
                   <TabsContent value="llm-runtime" className="mt-0">
                     <LLMRuntimeSettings />
+                  </TabsContent>
+
+                  <TabsContent value="mcp" className="mt-0">
+                    <MCPServersSettings />
                   </TabsContent>
 
                   <TabsContent value="notifications" className="mt-0">

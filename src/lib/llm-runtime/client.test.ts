@@ -497,3 +497,54 @@ describe('testLLMRuntimeConnection — edge paths', () => {
     expect(result.error).toBe('plain-string-failure')
   })
 })
+
+describe('llm client — AI-SDK provider delegation', () => {
+  beforeEach(() => {
+    __resetKvStoreForTests()
+    __resetLLMRuntimeConfigForTests()
+  })
+
+  it('delegates anthropic / local-wasm / local-native providers through AI SDK generateText', async () => {
+    const aiSdk = await import('./ai-sdk')
+    const fakeModel = { specificationVersion: 'v2', provider: 'mock', modelId: 'claude-3' }
+    const getModelSpy = vi.spyOn(aiSdk, 'getLanguageModel').mockResolvedValue(fakeModel as never)
+    const genSpy = vi.spyOn(aiSdk, 'generateText').mockResolvedValue({ text: '{"ok":true}' } as never)
+
+    await updateLLMRuntimeConfig({
+      provider: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      apiKey: 'sk-ant-test',
+      defaultModel: 'claude-3-5-sonnet-latest',
+      requestTimeoutMs: 5000,
+    })
+
+    const out = await llm('return json', undefined, true, { system: 'Be concise.' })
+    expect(out).toBe('{"ok":true}')
+    expect(getModelSpy).toHaveBeenCalledWith('claude-3-5-sonnet-latest')
+    expect(genSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: fakeModel,
+        prompt: 'return json',
+        system: 'Be concise.\n\nRespond with valid JSON only.',
+      }),
+    )
+
+    getModelSpy.mockRestore()
+    genSpy.mockRestore()
+  })
+
+  it('wraps AI-SDK delegation failures in LLMRuntimeError', async () => {
+    const aiSdk = await import('./ai-sdk')
+    const getModelSpy = vi.spyOn(aiSdk, 'getLanguageModel').mockRejectedValue(new Error('wasm failed'))
+
+    await updateLLMRuntimeConfig({
+      provider: 'local-wasm',
+      baseUrl: 'https://example.local/model.gguf',
+      defaultModel: 'local-gguf',
+      requestTimeoutMs: 5000,
+    })
+
+    await expect(llm('hello')).rejects.toThrow(LLMRuntimeError)
+    getModelSpy.mockRestore()
+  })
+})

@@ -38,5 +38,5 @@ declare const spark: {
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   llmPrompt: (strings: TemplateStringsArray, ...values: any[]) => string;
-  llm: (prompt: string, model?: string) => Promise<string>;
+  llm: (prompt: string, model?: string, jsonMode?: boolean) => Promise<string>;
 }
