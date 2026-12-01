@@ -618,6 +618,59 @@ describe('PR 1.f — local-wllama download progress pub-sub', () => {
     unsubGood()
     expect(good[good.length - 1].state).toBe('ready')
   })
+
+  it('supports offline prompt-level tool calling in doGenerate and doStream when tools are declared', async () => {
+    const tools = [
+      {
+        type: 'function' as const,
+        name: 'calculator',
+        description: 'Calc',
+        inputSchema: { type: 'object' as const, properties: { input: { type: 'string' as const } } },
+      },
+    ]
+
+    createChatCompletion.mockResolvedValueOnce(
+      '{"name":"calculator","arguments":{"input":"3*9"}}',
+    )
+    const model = createLocalWllamaModel({
+      modelSource: 'https://example.test/m.gguf',
+      modelId: 'm',
+    })
+    const gen = await model.doGenerate({
+      prompt: [
+        { role: 'user', content: [{ type: 'text', text: '3*9' }] },
+      ],
+      tools,
+    })
+    expect(gen.finishReason.unified).toBe('tool-calls')
+    expect(gen.content[0]).toMatchObject({ type: 'tool-call', toolName: 'calculator' })
+
+    // Streaming path with tool-result turn + inline tool-call output
+    createChatCompletion.mockResolvedValueOnce(
+      (async function* () {
+        yield { currentText: '<tool_call>{"name":"calculator","arguments":{"input":"5+5"}}</tool_call>' }
+      })(),
+    )
+    const streamRes = await model.doStream({
+      prompt: [
+        { role: 'system', content: 'Sys' },
+        { role: 'user', content: [{ type: 'text', text: '5+5' }] },
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'calculator', input: '{"input":"1+1"}' }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'calculator', output: { type: 'text', value: '2' } }] },
+      ],
+      tools,
+    })
+    const reader = streamRes.stream.getReader()
+    const parts = []
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      parts.push(value)
+    }
+    expect(parts.some((p) => p.type === 'tool-call' && p.toolName === 'calculator')).toBe(true)
+    const finish = parts.find((p) => p.type === 'finish')
+    expect(finish && 'finishReason' in finish ? finish.finishReason.unified : null).toBe('tool-calls')
+  })
 })
 
 interface WllamaSampling {
