@@ -444,3 +444,103 @@ describe('local-native-provider (native unavailable → fallback)', () => {
     ).rejects.toThrow(/no model source is configured/i)
   })
 })
+
+describe('local-native-provider (offline tool calling)', () => {
+  it('injects tool instructions, parses inline JSON tool calls in doGenerate, and passes tool-result turns', async () => {
+    const shim = makeShim()
+    const prompts: string[] = []
+    shim.complete = vi.fn(async (o) => {
+      prompts.push(o.prompt)
+      return {
+        text: '```json\n{"name":"calculator","arguments":{"input":"6*7"}}\n```',
+        finishReason: 'stop' as const,
+      }
+    })
+    const model = createLocalNativeModel({
+      modelPath: '/p.gguf',
+      modelId: 'm',
+      llamaShim: shim,
+    })
+    const tools = [
+      {
+        type: 'function' as const,
+        name: 'calculator',
+        description: 'Math calc',
+        inputSchema: { type: 'object' as const, properties: { input: { type: 'string' as const } } },
+      },
+    ]
+
+    const first = await model.doGenerate({
+      prompt: [
+        { role: 'system', content: 'Be helpful.' },
+        { role: 'user', content: [{ type: 'text', text: 'What is 6*7?' }] },
+      ],
+      tools,
+    })
+    expect(first.finishReason.unified).toBe('tool-calls')
+    expect(first.content[0]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'calculator',
+      input: '{"input":"6*7"}',
+    })
+    expect(prompts[0]).toContain('Available tools:')
+
+    // Second turn with tool-result produces plain answer and zero dropped-tool warnings
+    shim.complete = vi.fn(async (o) => {
+      prompts.push(o.prompt)
+      return { text: 'The answer is 42.', finishReason: 'stop' as const }
+    })
+    const second = await model.doGenerate({
+      prompt: [
+        { role: 'user', content: [{ type: 'text', text: 'What is 6*7?' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'calculator', input: '{"input":"6*7"}' }],
+        },
+        {
+          role: 'tool',
+          content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'calculator', output: { type: 'text', value: 'Result: 42' } }],
+        },
+      ],
+      tools,
+    })
+    expect(second.finishReason.unified).toBe('stop')
+    expect(second.warnings).toEqual([])
+    expect(prompts[1]).toContain('Tool Result (calculator): Result: 42')
+  })
+
+  it('emits tool-call stream parts when doStream outputs inline JSON tool calls', async () => {
+    const shim = makeShim()
+    const model = createLocalNativeModel({
+      modelPath: '/p.gguf',
+      modelId: 'm',
+      llamaShim: shim,
+    })
+    const res = await model.doStream({
+      prompt: [{ role: 'user', content: [{ type: 'text', text: '2+2' }] }],
+      tools: [
+        {
+          type: 'function',
+          name: 'calculator',
+          description: 'Math',
+          inputSchema: { type: 'object', properties: { input: { type: 'string' } } },
+        },
+      ],
+    })
+    const partsPromise = readAllParts(res)
+    await Promise.resolve()
+    await shim.__emitStream([
+      { streamId: 'test-stream', piece: '{"name":"calculator",', currentText: '{"name":"calculator",' },
+      {
+        streamId: 'test-stream',
+        piece: '"arguments":{"input":"2+2"}}',
+        currentText: '{"name":"calculator","arguments":{"input":"2+2"}}',
+      },
+      { streamId: 'test-stream', done: true, finishReason: 'stop' },
+    ])
+    const parts = await partsPromise
+    expect(parts.some((p) => p.type === 'tool-call' && p.toolName === 'calculator')).toBe(true)
+    const finish = parts.find((p) => p.type === 'finish')
+    expect(finish && 'finishReason' in finish ? finish.finishReason.unified : null).toBe('tool-calls')
+  })
+})

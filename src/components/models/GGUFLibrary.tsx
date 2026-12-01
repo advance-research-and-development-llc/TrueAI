@@ -16,7 +16,8 @@ import {
   HardDrives,
   ChartBar,
   Calendar,
-  Tag
+  Tag,
+  Lightning
 } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -27,9 +28,10 @@ interface GGUFLibraryProps {
   models: GGUFModel[]
   onAddModel: (model: Omit<GGUFModel, 'id' | 'downloadedAt'>) => void
   onDeleteModel: (id: string) => void
+  onActivateModel?: (model: GGUFModel) => void | Promise<void>
 }
 
-export function GGUFLibrary({ models, onAddModel, onDeleteModel }: GGUFLibraryProps) {
+export function GGUFLibrary({ models, onAddModel, onDeleteModel, onActivateModel }: GGUFLibraryProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedModel, setSelectedModel] = useState<GGUFModel | null>(null)
   const [addModelDialog, setAddModelDialog] = useState(false)
@@ -237,16 +239,29 @@ export function GGUFLibrary({ models, onAddModel, onDeleteModel }: GGUFLibraryPr
             <Card className="p-4 sm:p-6 sticky top-6">
               {selectedModel ? (
                 <div className="space-y-3 sm:space-y-4">
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-start justify-between gap-2">
                     <h3 className="font-semibold text-base sm:text-lg">Model Details</h3>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => handleDeleteModel(selectedModel.id)}
-                      className="text-destructive hover:text-destructive h-8 w-8"
-                    >
-                      <Trash weight="bold" size={16} />
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      {onActivateModel && (
+                        <Button
+                          variant="default"
+                          size="sm"
+                          onClick={() => void onActivateModel(selectedModel)}
+                          className="gap-1.5 h-8 text-xs"
+                        >
+                          <Lightning weight="fill" size={14} />
+                          Use On-Device
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleDeleteModel(selectedModel.id)}
+                        className="text-destructive hover:text-destructive h-8 w-8"
+                      >
+                        <Trash weight="bold" size={16} />
+                      </Button>
+                    </div>
                   </div>
 
                   <Separator />

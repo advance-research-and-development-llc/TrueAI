@@ -316,4 +316,21 @@ describe('GGUFLibrary', () => {
     await user.click(addButtons[addButtons.length - 1])
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
+
+  it('calls onActivateModel when Use On-Device button is clicked for a selected model', async () => {
+    const user = userEvent.setup()
+    const onActivate = vi.fn()
+    const model = makeModel({ id: 'm-act', name: 'Qwen-Coder-3B', path: 'https://hf.co/qwen.gguf' })
+    render(
+      <GGUFLibrary
+        models={[model]}
+        onAddModel={vi.fn()}
+        onDeleteModel={vi.fn()}
+        onActivateModel={onActivate}
+      />,
+    )
+    await user.click(screen.getByText('Qwen-Coder-3B'))
+    await user.click(screen.getByRole('button', { name: /use on-device/i }))
+    expect(onActivate).toHaveBeenCalledWith(model)
+  })
 })

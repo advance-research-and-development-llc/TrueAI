@@ -38,6 +38,13 @@ import type {
 } from '@ai-sdk/provider'
 
 import {
+  extractStructuredToolCalls,
+  formatToolPartsForLocalPrompt,
+  formatToolsForLocalPrompt,
+  hasFunctionTools,
+} from './local-tool-prompt'
+
+import {
   llama as defaultLlama,
   type LlamaApi,
   type LlamaCompleteOptions,
@@ -112,6 +119,10 @@ const TERMINAL_FINISH_ERROR: LanguageModelV3FinishReason = {
   unified: 'error',
   raw: undefined,
 }
+const TERMINAL_FINISH_TOOL_CALLS: LanguageModelV3FinishReason = {
+  unified: 'tool-calls',
+  raw: 'tool_calls',
+}
 const SYNTHETIC_USAGE: LanguageModelV3Usage = {
   inputTokens: {
     total: undefined,
@@ -151,19 +162,39 @@ function finishReasonOf(
  */
 function flattenPrompt(
   prompt: ReadonlyArray<LanguageModelV3Message>,
+  tools?: LanguageModelV3CallOptions['tools'],
 ): { text: string; warnings: SharedV3Warning[] } {
   const warnings: SharedV3Warning[] = []
   const lines: string[] = []
+  const toolsEnabled = hasFunctionTools(tools)
+  const toolPromptBlock = formatToolsForLocalPrompt(tools)
+  let injectedToolBlock = false
+
   for (const m of prompt) {
     if (m.role === 'system') {
-      lines.push(m.content)
+      if (toolPromptBlock && !injectedToolBlock) {
+        lines.push(`${m.content}\n\n${toolPromptBlock}`)
+        injectedToolBlock = true
+      } else {
+        lines.push(m.content)
+      }
       continue
     }
     if (m.role === 'tool') {
-      warnings.push({
-        type: 'other',
-        message: 'tool messages are not supported by local-native; skipping',
-      })
+      if (toolsEnabled) {
+        const rendered = formatToolPartsForLocalPrompt(m)
+        if (rendered) lines.push(rendered)
+      } else {
+        warnings.push({
+          type: 'other',
+          message: 'tool messages are not supported by local-native; skipping',
+        })
+      }
+      continue
+    }
+    if (toolsEnabled && m.role === 'assistant') {
+      const rendered = formatToolPartsForLocalPrompt(m)
+      if (rendered) lines.push(`Assistant: ${rendered}`)
       continue
     }
     let text = ''
@@ -186,6 +217,9 @@ function flattenPrompt(
     // will replace this with proper chat-template rendering.
     const tag = m.role === 'user' ? 'User' : 'Assistant'
     lines.push(`${tag}: ${text}`)
+  }
+  if (toolPromptBlock && !injectedToolBlock) {
+    lines.unshift(toolPromptBlock)
   }
   // Final "Assistant:" cue so the model continues as the assistant.
   lines.push('Assistant:')
@@ -365,9 +399,18 @@ export function createLocalNativeModel(opts: LocalNativeOptions): LanguageModelV
         return getFallback().doGenerate(callOpts)
       }
       await ensureModelLoaded(shim, opts)
-      const { text: prompt, warnings } = flattenPrompt(callOpts.prompt)
+      const { text: prompt, warnings } = flattenPrompt(callOpts.prompt, callOpts.tools)
       const sampling = buildSamplingOptions(callOpts, opts, prompt)
       const result = await shim.complete(sampling)
+      const toolCalls = extractStructuredToolCalls(result.text, callOpts.tools)
+      if (toolCalls.length > 0) {
+        return {
+          content: toolCalls,
+          finishReason: TERMINAL_FINISH_TOOL_CALLS,
+          usage: SYNTHETIC_USAGE,
+          warnings,
+        }
+      }
       return {
         content: [{ type: 'text', text: result.text }],
         finishReason: finishReasonOf(result.finishReason),
@@ -382,7 +425,7 @@ export function createLocalNativeModel(opts: LocalNativeOptions): LanguageModelV
         return getFallback().doStream(callOpts)
       }
       await ensureModelLoaded(shim, opts)
-      const { text: prompt, warnings } = flattenPrompt(callOpts.prompt)
+      const { text: prompt, warnings } = flattenPrompt(callOpts.prompt, callOpts.tools)
       const sampling = buildSamplingOptions(callOpts, opts, prompt)
       const id = `local-native-${Date.now().toString(36)}`
 
@@ -431,12 +474,28 @@ export function createLocalNativeModel(opts: LocalNativeOptions): LanguageModelV
                     type: 'error',
                     error: new Error(event.errorMessage ?? 'native llama error'),
                   })
+                  controller.enqueue({
+                    type: 'finish',
+                    finishReason: finishReasonOf(event.finishReason),
+                    usage: SYNTHETIC_USAGE,
+                  })
+                } else {
+                  const toolCalls = extractStructuredToolCalls(prevText, callOpts.tools)
+                  if (toolCalls.length > 0) {
+                    for (const tc of toolCalls) controller.enqueue(tc)
+                    controller.enqueue({
+                      type: 'finish',
+                      finishReason: TERMINAL_FINISH_TOOL_CALLS,
+                      usage: SYNTHETIC_USAGE,
+                    })
+                  } else {
+                    controller.enqueue({
+                      type: 'finish',
+                      finishReason: finishReasonOf(event.finishReason),
+                      usage: SYNTHETIC_USAGE,
+                    })
+                  }
                 }
-                controller.enqueue({
-                  type: 'finish',
-                  finishReason: finishReasonOf(event.finishReason),
-                  usage: SYNTHETIC_USAGE,
-                })
                 controller.close()
                 if (callOpts.abortSignal) {
                   callOpts.abortSignal.removeEventListener('abort', onAbort)

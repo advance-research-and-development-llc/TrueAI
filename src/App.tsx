@@ -29,6 +29,10 @@ import {
   subscribeToLLMRuntimeConfig,
   type LLMRuntimeConfig,
 } from '@/lib/llm-runtime/config'
+import {
+  activateGGUFModelInRuntime,
+  buildGGUFEntryFromHuggingFace,
+} from '@/lib/llm-runtime/gguf-activation'
 import { executeTrueAIAgentRun } from '@/lib/agent/agent-runner'
 import { buildScopedHistory, resolveRegenerateTarget } from '@/lib/chat/chat-helpers'
 import { ConversationFilters, type ConversationSortOption, type ConversationFilterOption } from '@/components/chat/ConversationFilters'
@@ -1326,8 +1330,27 @@ function App() {
       return [...currentModels, newModel]
     })
 
-    toast.success(`${model.name} added to your models`)
+    // Also register the GGUF source URL in the GGUF Library so it can be
+    // activated directly in the on-device `local-wasm` / `local-native` runtime.
+    const ggufEntry = buildGGUFEntryFromHuggingFace(model)
+    setGgufModels(prev => {
+      const current = prev || []
+      if (current.some(g => g.path === ggufEntry.path)) return current
+      return [{ ...ggufEntry, id: `gguf-${Date.now()}`, downloadedAt: Date.now() }, ...current]
+    })
+
+    toast.success(`${model.name} added to your models & GGUF Library`)
   }
+
+  const activateGGUFModel = useCallback(async (model: GGUFModel) => {
+    try {
+      const { provider, modelName } = await activateGGUFModelInRuntime(model)
+      setGgufModels(prev => (prev || []).map(g => g.id === model.id ? { ...g, lastUsed: Date.now() } : g))
+      toast.success(`Activated "${modelName}" in ${provider} on-device runtime`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to activate GGUF model')
+    }
+  }, [setGgufModels])
 
   const createHarness = (harness: HarnessManifest) => {
     setHarnesses(prev => [harness, ...(prev || [])])
@@ -2328,6 +2351,7 @@ function App() {
                       models={ggufModels || []}
                       onAddModel={addGGUFModel}
                       onDeleteModel={deleteGGUFModel}
+                      onActivateModel={activateGGUFModel}
                     />
                   </LazyErrorBoundary>
                 </Suspense>

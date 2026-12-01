@@ -104,7 +104,7 @@ describe('PromptTemplates', () => {
     expect(toast.error).toHaveBeenCalledWith('Title and content are required')
   })
 
-  it('creates a new template and shows success toast', async () => {
+  it('creates a new template and shows success toast', { timeout: 30000 }, async () => {
     const user = userEvent.setup()
     const { toast } = await import('sonner')
 

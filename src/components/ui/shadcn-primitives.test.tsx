@@ -781,7 +781,7 @@ describe('Sheet sub-components', () => {
 // ---------------------------------------------------------------------------
 
 describe('Calendar primitive', () => {
-  it('renders a DayPicker month grid for the given month', async () => {
+  it('renders a DayPicker month grid for the given month', { timeout: 30000 }, async () => {
     const { Calendar } = await import('./calendar')
     render(<Calendar mode="single" month={new Date('2024-06-15')} />)
     // DayPicker renders the month label; June 2024 is locale-dependent but

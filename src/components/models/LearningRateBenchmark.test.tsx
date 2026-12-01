@@ -459,6 +459,7 @@ describe('LearningRateBenchmark', () => {
     await waitFor(
       () => {
         expect(mockRunBenchmark).toHaveBeenCalled()
+        expect(screen.getByRole('button', { name: /run experiment/i })).not.toBeDisabled()
       },
       { timeout: 5000 },
     )

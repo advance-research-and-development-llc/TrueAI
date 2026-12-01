@@ -33,6 +33,13 @@ import type {
   SharedV3Warning,
 } from '@ai-sdk/provider'
 
+import {
+  extractStructuredToolCalls,
+  formatToolPartsForLocalPrompt,
+  formatToolsForLocalPrompt,
+  hasFunctionTools,
+} from './local-tool-prompt'
+
 /** Minimal structural type for the bits of wllama we use. */
 interface WllamaChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -355,20 +362,40 @@ async function getOrCreateInstance(opts: LocalWllamaOptions): Promise<WllamaInst
  */
 function toWllamaMessages(
   prompt: ReadonlyArray<LanguageModelV3Message>,
+  tools?: LanguageModelV3CallOptions['tools'],
 ): { messages: WllamaChatMessage[]; warnings: SharedV3Warning[] } {
   const messages: WllamaChatMessage[] = []
   const warnings: SharedV3Warning[] = []
+  const toolsEnabled = hasFunctionTools(tools)
+  const toolPromptBlock = formatToolsForLocalPrompt(tools)
+  let injectedToolBlock = false
+
   for (const m of prompt) {
     if (m.role === 'system') {
-      messages.push({ role: 'system', content: m.content })
+      if (toolPromptBlock && !injectedToolBlock) {
+        messages.push({ role: 'system', content: `${m.content}\n\n${toolPromptBlock}` })
+        injectedToolBlock = true
+      } else {
+        messages.push({ role: 'system', content: m.content })
+      }
       continue
     }
     if (m.role === 'tool') {
-      // The local-wasm provider does not support tool execution yet.
-      warnings.push({
-        type: 'other',
-        message: 'tool messages are not supported by local-wasm; skipping',
-      })
+      if (toolsEnabled) {
+        const rendered = formatToolPartsForLocalPrompt(m)
+        if (rendered) messages.push({ role: 'user', content: rendered })
+      } else {
+        // The local-wasm provider does not support tool execution without declared tools.
+        warnings.push({
+          type: 'other',
+          message: 'tool messages are not supported by local-wasm; skipping',
+        })
+      }
+      continue
+    }
+    if (toolsEnabled && m.role === 'assistant') {
+      const rendered = formatToolPartsForLocalPrompt(m)
+      if (rendered) messages.push({ role: 'assistant', content: rendered })
       continue
     }
     let text = ''
@@ -377,11 +404,6 @@ function toWllamaMessages(
       if (part.type === 'text') {
         text += part.text
       } else {
-        // Reasoning, file, tool-call, tool-result, tool-approval — none
-        // are supported by the local-wasm provider yet. Drop them and
-        // emit a single warning per message so the caller can decide
-        // how to surface the omission. PR 16 (vision) will lift the
-        // restriction for image parts.
         droppedNonText = true
       }
     }
@@ -392,6 +414,9 @@ function toWllamaMessages(
       })
     }
     messages.push({ role: m.role, content: text })
+  }
+  if (toolPromptBlock && !injectedToolBlock) {
+    messages.unshift({ role: 'system', content: toolPromptBlock })
   }
   return { messages, warnings }
 }
@@ -428,6 +453,10 @@ function toWllamaSampling(
 }
 
 const TERMINAL_FINISH: LanguageModelV3FinishReason = { unified: 'stop', raw: undefined }
+const TERMINAL_FINISH_TOOL_CALLS: LanguageModelV3FinishReason = {
+  unified: 'tool-calls',
+  raw: 'tool_calls',
+}
 const SYNTHETIC_USAGE: LanguageModelV3Usage = {
   inputTokens: {
     total: undefined,
@@ -460,13 +489,22 @@ export function createLocalWllamaModel(opts: LocalWllamaOptions): LanguageModelV
       callOpts: LanguageModelV3CallOptions,
     ): Promise<LanguageModelV3GenerateResult> {
       const instance = await getOrCreateInstance(opts)
-      const { messages, warnings } = toWllamaMessages(callOpts.prompt)
+      const { messages, warnings } = toWllamaMessages(callOpts.prompt, callOpts.tools)
       const text = await instance.createChatCompletion(messages, {
         nPredict: callOpts.maxOutputTokens ?? opts.maxOutputTokens,
         sampling: toWllamaSampling(callOpts, opts.defaultSampling),
         abortSignal: callOpts.abortSignal,
         stream: false,
       })
+      const toolCalls = extractStructuredToolCalls(text, callOpts.tools)
+      if (toolCalls.length > 0) {
+        return {
+          content: toolCalls,
+          finishReason: TERMINAL_FINISH_TOOL_CALLS,
+          usage: SYNTHETIC_USAGE,
+          warnings,
+        }
+      }
       return {
         content: [{ type: 'text', text }],
         finishReason: TERMINAL_FINISH,
@@ -478,7 +516,7 @@ export function createLocalWllamaModel(opts: LocalWllamaOptions): LanguageModelV
       callOpts: LanguageModelV3CallOptions,
     ): Promise<LanguageModelV3StreamResult> {
       const instance = await getOrCreateInstance(opts)
-      const { messages, warnings } = toWllamaMessages(callOpts.prompt)
+      const { messages, warnings } = toWllamaMessages(callOpts.prompt, callOpts.tools)
       const iterable = await instance.createChatCompletion(messages, {
         nPredict: callOpts.maxOutputTokens ?? opts.maxOutputTokens,
         sampling: toWllamaSampling(callOpts, opts.defaultSampling),
@@ -512,11 +550,21 @@ export function createLocalWllamaModel(opts: LocalWllamaOptions): LanguageModelV
               }
             }
             controller.enqueue({ type: 'text-end', id })
-            controller.enqueue({
-              type: 'finish',
-              finishReason: TERMINAL_FINISH,
-              usage: SYNTHETIC_USAGE,
-            })
+            const toolCalls = extractStructuredToolCalls(prevText, callOpts.tools)
+            if (toolCalls.length > 0) {
+              for (const tc of toolCalls) controller.enqueue(tc)
+              controller.enqueue({
+                type: 'finish',
+                finishReason: TERMINAL_FINISH_TOOL_CALLS,
+                usage: SYNTHETIC_USAGE,
+              })
+            } else {
+              controller.enqueue({
+                type: 'finish',
+                finishReason: TERMINAL_FINISH,
+                usage: SYNTHETIC_USAGE,
+              })
+            }
             controller.close()
           } catch (err) {
             controller.enqueue({ type: 'error', error: err })
